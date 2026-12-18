@@ -63,6 +63,7 @@ class StylesCache:
         self._cache: dict[int, Strip] = {}
         self._dirty_lines: set[int] = set()
         self._width = 1
+        self._height = 1
         self._simple_strip: Strip | None = None
         """A simple strip consisting of left border + background + right border, which may be reused in a render."""
 
@@ -206,10 +207,17 @@ class StylesCache:
         if crop is None:
             crop = size.region
 
-        width, _height = size
+        width, height = size
         if width != self._width:
             self.clear()
             self._width = width
+        if height < self._height:
+            # Shrinking: drop cached lines that are now off the widget, otherwise
+            # they are retained for as long as the widget lives.
+            cache = self._cache
+            for y in range(height, self._height):
+                cache.pop(y, None)
+        self._height = height
         strips: list[Strip] = []
         add_strip = strips.append
 

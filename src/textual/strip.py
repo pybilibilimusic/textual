@@ -26,6 +26,49 @@ from textual.filter import LineFilter
 
 SGR_STYLES = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "21", "51", "52", "53"]
 
+class _NoCache:
+    """Stand-in for FIFOCache that stores nothing.
+
+    Used for very wide strips (a full-screen window is thousands of cells wide).
+    Caching crops of those strips pins huge amounts of memory, and the hit rate
+    is low anyway because the terminal is resized frequently at those sizes.
+    """
+
+    __slots__ = ()
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        return default
+
+    def __getitem__(self, key: Any) -> Any:
+        raise KeyError(key)
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        pass
+
+    def __contains__(self, key: Any) -> bool:
+        return False
+
+    def clear(self) -> None:
+        pass
+
+    def __len__(self) -> int:
+        return 0
+
+
+_NO_CACHE = _NoCache()
+_MAX_CACHED_CELL_LENGTH = 512
+"""Strips wider than this are not cached (bounds memory on large terminals)."""
+
+_CACHE_SIZES: dict[str, int] = {
+    "divide": 4,
+    "crop": 16,
+    "style": 16,
+    "filter": 4,
+    "line_length": 4,
+    "crop_extend": 4,
+    "offsets": 4,
+}
+
 
 def get_line_length(segments: Iterable[Segment]) -> int:
     """Get the line length (total length of all segments).
@@ -79,14 +122,8 @@ class Strip:
     __slots__ = [
         "_segments",
         "_cell_length",
-        "_divide_cache",
-        "_crop_cache",
-        "_style_cache",
-        "_filter_cache",
+        "_caches",
         "_render_cache",
-        "_line_length_cache",
-        "_crop_extend_cache",
-        "_offsets_cache",
         "_link_ids",
         "_cell_count",
     ]
@@ -96,22 +133,52 @@ class Strip:
     ) -> None:
         self._segments = list(segments)
         self._cell_length = cell_length
-        self._divide_cache: FIFOCache[tuple[int, ...], list[Strip]] = FIFOCache(4)
-        self._crop_cache: FIFOCache[tuple[int, int], Strip] = FIFOCache(16)
-        self._style_cache: FIFOCache[Style, Strip] = FIFOCache(16)
-        self._filter_cache: FIFOCache[tuple[LineFilter, Color], Strip] = FIFOCache(4)
-        self._line_length_cache: FIFOCache[
-            tuple[int, Style | None],
-            Strip,
-        ] = FIFOCache(4)
-        self._crop_extend_cache: FIFOCache[
-            tuple[int, int, Style | None],
-            Strip,
-        ] = FIFOCache(4)
-        self._offsets_cache: FIFOCache[tuple[int, int], Strip] = FIFOCache(4)
+        self._caches: dict[str, FIFOCache[Any, Any]] = {}
         self._render_cache: str | None = None
         self._link_ids: set[str] | None = None
         self._cell_count: int | None = None
+
+    def _get_cache(self, name: str) -> FIFOCache[Any, Any]:
+        """Get a per-strip cache, creating it on first use.
+
+        Caches are created lazily because most strips never need most of them;
+        eager creation costs 7 FIFOCache objects (dict + deque) per strip, which
+        is a large amount of memory for a full-screen render.
+        """
+        if self.cell_length > _MAX_CACHED_CELL_LENGTH:
+            return _NO_CACHE
+        cache = self._caches.get(name)
+        if cache is None:
+            cache = self._caches[name] = FIFOCache(_CACHE_SIZES[name])
+        return cache
+
+    @property
+    def _divide_cache(self) -> FIFOCache[tuple[int, ...], list[Strip]]:
+        return self._get_cache("divide")
+
+    @property
+    def _crop_cache(self) -> FIFOCache[tuple[int, int], Strip]:
+        return self._get_cache("crop")
+
+    @property
+    def _style_cache(self) -> FIFOCache[Style, Strip]:
+        return self._get_cache("style")
+
+    @property
+    def _filter_cache(self) -> FIFOCache[tuple[LineFilter, Color], Strip]:
+        return self._get_cache("filter")
+
+    @property
+    def _line_length_cache(self) -> FIFOCache[tuple[int, Style | None], Strip]:
+        return self._get_cache("line_length")
+
+    @property
+    def _crop_extend_cache(self) -> FIFOCache[tuple[int, int, Style | None], Strip]:
+        return self._get_cache("crop_extend")
+
+    @property
+    def _offsets_cache(self) -> FIFOCache[tuple[int, int], Strip]:
+        return self._get_cache("offsets")
 
     def __rich_repr__(self) -> rich.repr.Result:
         try:
